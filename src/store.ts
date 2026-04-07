@@ -29,6 +29,7 @@ import {
   withLLMSessionForLlm,
   type RerankDocument,
   type ILLMSession,
+  type EmbeddingResult,
 } from "./llm.js";
 import type {
   NamedCollection,
@@ -1410,11 +1411,11 @@ export async function generateEmbeddings(
   const totalDocs = docsToEmbed.length;
   const startTime = Date.now();
 
-  // Use store's LlamaCpp or global singleton, wrapped in a session
-  const llm = getLlm(store);
+  // In OpenAI mode, skip local llama-cpp entirely — use remote API for embeddings
+  // and tiktoken for chunking (already handled by chunkDocumentByTokens)
+  const useOpenAI = isUsingOpenAI();
 
-  // Create a session manager for this llm instance
-  const result = await withLLMSessionForLlm(llm, async (session) => {
+  const runEmbedding = async (embedFn: (text: string) => Promise<EmbeddingResult | null>, embedBatchFn: (texts: string[]) => Promise<(EmbeddingResult | null)[]>) => {
     let chunksEmbedded = 0;
     let errors = 0;
     let bytesProcessed = 0;
@@ -1424,12 +1425,6 @@ export async function generateEmbeddings(
     const batches = buildEmbeddingBatches(docsToEmbed, maxDocsPerBatch, maxBatchBytes);
 
     for (const batchMeta of batches) {
-      // Abort early if session has been invalidated
-      if (!session.isValid) {
-        console.warn(`⚠ Session expired — skipping remaining document batches`);
-        break;
-      }
-
       const batchDocs = getEmbeddingDocsForBatch(db, batchMeta);
       const batchChunks: ChunkItem[] = [];
       const batchBytes = batchMeta.reduce((sum, doc) => sum + Math.max(0, doc.bytes), 0);
@@ -1443,7 +1438,6 @@ export async function generateEmbeddings(
           undefined, undefined, undefined,
           doc.path,
           options?.chunkStrategy,
-          session.signal,
         );
 
         for (let seq = 0; seq < chunks.length; seq++) {
@@ -1470,7 +1464,7 @@ export async function generateEmbeddings(
       if (!vectorTableInitialized) {
         const firstChunk = batchChunks[0]!;
         const firstText = formatDocForEmbedding(firstChunk.text, firstChunk.title);
-        const firstResult = await session.embed(firstText);
+        const firstResult = await embedFn(firstText);
         if (!firstResult) {
           throw new Error("Failed to get embedding dimensions from first chunk");
         }
@@ -1482,14 +1476,6 @@ export async function generateEmbeddings(
       let batchChunkBytesProcessed = 0;
 
       for (let batchStart = 0; batchStart < batchChunks.length; batchStart += BATCH_SIZE) {
-        // Abort early if session has been invalidated (e.g. max duration exceeded)
-        if (!session.isValid) {
-          const remaining = batchChunks.length - batchStart;
-          errors += remaining;
-          console.warn(`⚠ Session expired — skipping ${remaining} remaining chunks`);
-          break;
-        }
-
         // Abort early if error rate is too high (>80% of processed chunks failed)
         const processed = chunksEmbedded + errors;
         if (processed >= BATCH_SIZE && errors > processed * 0.8) {
@@ -1504,7 +1490,7 @@ export async function generateEmbeddings(
         const texts = chunkBatch.map(chunk => formatDocForEmbedding(chunk.text, chunk.title));
 
         try {
-          const embeddings = await session.embedBatch(texts);
+          const embeddings = await embedBatchFn(texts);
           for (let i = 0; i < chunkBatch.length; i++) {
             const chunk = chunkBatch[i]!;
             const embedding = embeddings[i];
@@ -1518,26 +1504,20 @@ export async function generateEmbeddings(
           }
         } catch {
           // Batch failed — try individual embeddings as fallback
-          // But skip if session is already invalid (avoids N doomed retries)
-          if (!session.isValid) {
-            errors += chunkBatch.length;
-            batchChunkBytesProcessed += chunkBatch.reduce((sum, c) => sum + c.bytes, 0);
-          } else {
-            for (const chunk of chunkBatch) {
-              try {
-                const text = formatDocForEmbedding(chunk.text, chunk.title);
-                const result = await session.embed(text);
-                if (result) {
-                  insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(result.embedding), model, now);
-                  chunksEmbedded++;
-                } else {
-                  errors++;
-                }
-              } catch {
+          for (const chunk of chunkBatch) {
+            try {
+              const text = formatDocForEmbedding(chunk.text, chunk.title);
+              const result = await embedFn(text);
+              if (result) {
+                insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(result.embedding), model, now);
+                chunksEmbedded++;
+              } else {
                 errors++;
               }
-              batchChunkBytesProcessed += chunk.bytes;
+            } catch {
+              errors++;
             }
+            batchChunkBytesProcessed += chunk.bytes;
           }
         }
 
@@ -1558,7 +1538,27 @@ export async function generateEmbeddings(
     }
 
     return { chunksEmbedded, errors };
-  }, { maxDuration: 30 * 60 * 1000, name: 'generateEmbeddings' });
+  };
+
+  let result: { chunksEmbedded: number; errors: number };
+
+  if (useOpenAI) {
+    // OpenAI mode: use remote API directly, no local model loading
+    const embeddingLLM = getDefaultEmbeddingLLM();
+    result = await runEmbedding(
+      async (text) => embeddingLLM.embed(text, { model, isQuery: false }),
+      async (texts) => embeddingLLM.embedBatch(texts),
+    );
+  } else {
+    // Local mode: use llama-cpp session
+    const llm = getLlm(store);
+    result = await withLLMSessionForLlm(llm, async (session) => {
+      return runEmbedding(
+        async (text) => session.embed(text),
+        async (texts) => session.embedBatch(texts),
+      );
+    }, { maxDuration: 30 * 60 * 1000, name: 'generateEmbeddings' });
+  }
 
   return {
     docsProcessed: totalDocs,
