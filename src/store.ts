@@ -3270,10 +3270,28 @@ export function insertEmbedding(
 // =============================================================================
 
 export async function expandQuery(query: string, model: string = DEFAULT_QUERY_MODEL, db: Database, intent?: string, llmOverride?: LlamaCpp): Promise<ExpandedQuery[]> {
-  // Skip query expansion when using OpenAI (avoids loading local model)
-  // Return a lex query to let BM25 handle it
+  // Use OpenAI-based query expansion when in OpenAI mode
   if (isUsingOpenAI()) {
-    return [{ type: 'lex' as const, query }];
+    const cacheKey = getCacheKey("expandQuery", { query, model: 'openai', ...(intent && { intent }) });
+    const cached = getCachedResult(db, cacheKey);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached) as any[];
+        if (parsed.length > 0 && parsed[0].query) return parsed as ExpandedQuery[];
+        if (parsed.length > 0 && parsed[0].text) return parsed.map((r: any) => ({ type: r.type, query: r.text }));
+      } catch { /* re-expand */ }
+    }
+
+    const embeddingLLM = getDefaultEmbeddingLLM();
+    const results = await embeddingLLM.expandQuery(query, { context: intent, includeLexical: true });
+    const expanded: ExpandedQuery[] = results
+      .filter(r => r.text !== query)
+      .map(r => ({ type: r.type, query: r.text }));
+
+    if (expanded.length > 0) {
+      setCachedResult(db, cacheKey, JSON.stringify(expanded));
+    }
+    return expanded.length > 0 ? expanded : [{ type: 'lex' as const, query }];
   }
 
   // Check cache first — stored as JSON preserving types

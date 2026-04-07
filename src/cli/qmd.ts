@@ -2749,6 +2749,7 @@ if (isMain) {
       openai: {
         apiKey: embeddingYamlConfig.openai?.api_key,
         embedModel: embeddingYamlConfig.openai?.model,
+        expansionModel: embeddingYamlConfig.openai?.expansion_model,
       },
     });
   }

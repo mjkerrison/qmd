@@ -41,6 +41,7 @@ export interface EmbeddingProviderConfig {
   openai?: {
     api_key?: string;             // Falls back to OPENAI_API_KEY env var
     model?: string;               // Default: 'text-embedding-3-small'
+    expansion_model?: string;     // Default: 'gpt-4o-mini' — model for query expansion & reranking
   };
 }
 
