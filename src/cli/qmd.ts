@@ -2748,6 +2748,7 @@ if (isMain) {
       provider: 'openai',
       openai: {
         apiKey: embeddingYamlConfig.openai?.api_key,
+        baseURL: embeddingYamlConfig.openai?.base_url,
         embedModel: embeddingYamlConfig.openai?.model,
         expansionModel: embeddingYamlConfig.openai?.expansion_model,
       },
