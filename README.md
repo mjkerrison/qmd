@@ -525,7 +525,9 @@ embedding:
   provider: openai
   openai:
     api_key: sk-...  # Optional, falls back to OPENAI_API_KEY env var
+    base_url: http://localhost:8080/v1  # Optional, for llama.cpp or other OpenAI-compatible endpoints
     model: text-embedding-3-small  # Optional, this is the default
+    expansion_model: gpt-4o-mini  # Optional, model for query expansion & reranking
 ```
 
 Benefits:
@@ -534,7 +536,7 @@ Benefits:
 - **More reliable** - no local model loading issues
 - **Cost:** ~$0.02 per 1M tokens (very cheap)
 
-When using OpenAI embeddings, query expansion and reranking are skipped to avoid loading local models.
+When using OpenAI embeddings, query expansion and reranking also use the API (via the `expansion_model`). Set `base_url` to point at any OpenAI-compatible endpoint (e.g. llama.cpp). If the remote endpoint is unavailable, search falls back to BM25 results.
 
 ## Installation
 

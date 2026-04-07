@@ -4142,7 +4142,13 @@ export async function hybridQuery(
     const textsToEmbed = vecQueries.map(q => formatQueryForEmbedding(q.text));
     hooks?.onEmbedStart?.(textsToEmbed.length);
     const embedStart = Date.now();
-    const embeddings = await llm.embedBatch(textsToEmbed);
+    let embeddings: (EmbeddingResult | null)[];
+    try {
+      embeddings = await llm.embedBatch(textsToEmbed);
+    } catch (err) {
+      console.warn(`⚠ Embedding failed (remote endpoint unavailable?), falling back to BM25 results only.`);
+      embeddings = textsToEmbed.map(() => null);
+    }
     hooks?.onEmbedDone?.(Date.now() - embedStart);
 
     // Run sqlite-vec lookups with pre-computed embeddings

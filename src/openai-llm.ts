@@ -220,7 +220,7 @@ Generate 1-2 of each type. Be concise. Include the original query terms.`
       return fallback;
       
     } catch (error) {
-      console.error('OpenAI query expansion error:', error);
+      console.warn(`⚠ Query expansion failed (${error instanceof Error ? error.message : String(error)}), using plain query.`);
       // Fallback to original query
       const fallback: Queryable[] = [{ type: 'vec', text: query }];
       if (includeLexical) fallback.unshift({ type: 'lex', text: query });
